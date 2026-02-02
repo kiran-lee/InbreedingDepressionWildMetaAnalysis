@@ -1,0 +1,533 @@
+## Ch.3 Meta-analysis
+
+Meta-analysis of inbreeding depression in wild, animal populations using genomic data
+```{r metaanalysis, eval = TRUE, echo = TRUE, tidy=FALSE}
+library(pacman)
+library(devtools)
+library(tidyr)
+library(tidyverse)
+library(rotl)
+library(ape)
+library(metafor)
+library(orchaRd)
+
+## Load data
+all_data<-read_csv("all_data4.csv")
+colnames(all_data) <- make.names(colnames(all_data), unique = TRUE)
+glimpse(all_data)
+
+## Clean data
+all_data$Correlation_coefficient_r <- as.numeric(all_data$Correlation_coefficient_r)
+all_data$Variance_Vz <- as.numeric(all_data$Variance_Vz)
+all_data$Fishers_z <- as.numeric(all_data$Fishers_z)
+
+nrow(all_data)
+all_data <- all_data[!is.na(all_data$Correlation_coefficient_r),]
+all_data <- all_data[!is.na(all_data$Variance_Vz),]
+nrow(all_data)
+
+# As data frame
+all_data <- as.data.frame(all_data)
+
+## Set effect sizes
+all_data$vi <- all_data$Variance_Vz
+all_data$yi <- all_data$Fishers_z
+
+## Order data by effect size ID for plots
+all_data <- arrange(all_data, Fishers_z)
+
+# Study_ID refers to the Study ID number the effect size comes from
+all_data$Study_ID <- as.factor(all_data$Study_ID)
+# Effect_ID refers to the unique effect size ID number
+all_data$Effect_ID <- as.factor(all_data$Effect_ID)
+
+## Load data for phylogenetics
+
+all_data <- all_data %>% mutate(Latin = str_replace_all(Latin, " ", "_"))
+
+#edited data frame to have species latin name seperate
+names <- all_data$Latin
+ 
+levels(as.factor(names))
+#20 species total
+
+resolved_names <- tnrs_match_names(names)
+ott_ids <- resolved_names$ott_id
+# always check this to make sure the matches are what you think they should be
+
+#prebuilt tree with times generated from median ages
+my_dated_tree <- ape::read.tree("SummaryTreeMedian (2).tre")
+plot(my_dated_tree)
+my_tree <- tol_induced_subtree(ott_ids = resolved_names$ott_id)
+plot(my_tree)
+#might be nice to have as a figure tbh
+#datelife - to generate the prebuilt tree yourself
+#from edit_all_data get vector
+my_vector <- setNames(object = all_data[,30], nm = all_data$Latin)
+my_vector
+
+
+#Phylomatrix
+phylo_matrix <- ape::vcv.phylo(my_dated_tree)
+rownames(phylo_matrix)
+write.csv(phylo_matrix, "phylo_matrix.csv", row.names = FALSE)
+
+# Hierarchical mixed effect meta-analysis with all papers. Studies with multiple effect sizes are controlled for.
+inbreeding_outliers <- rma.mv(yi, vi, random = list( ~ 1 | Study_ID, ~ 1 | Latin),  R = list(Latin = phylo_matrix), data=all_data)
+summary(inbreeding_outliers)
+
+write.csv(all_data, "all_data_cleaned.csv", row.names = FALSE)
+all_data_cleaned <- read.csv("all_data_cleaned.csv")
+
+# Create a table of results
+res_outliers <- orchaRd::mod_results(inbreeding_outliers, mod = "1", group = "Study_ID")
+res_outliers
+
+# Creating orchard plot with model
+orchard_outliers <- orchaRd::orchard_plot(inbreeding_outliers, mod="1", xlab = "Effect size (Fisher's Z)", group = "Study_ID") +
+  annotate("text", size=3.2, y=1.535, x=0.25, label=paste("-0.118 [-0.168, -0.067]"))
+orchard_outliers
+
+#Remove outlier
+all_data_OR <- subset(all_data, as.numeric(all_data$yi)>-1)
+
+####################
+#### Sex effect ####
+####################
+
+inbreeding_sex <- rma.mv(yi, vi, random = list( ~ 1 | Study_ID,  ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Sex_.M.F.Grouped. -1,  R = list(Latin = phylo_matrix), data=all_data_OR)
+summary(inbreeding_sex)
+res_sex <- orchaRd::mod_results(inbreeding_sex, mod = "Sex_.M.F.Grouped.", group ="Study_ID")
+res_sex
+
+plot_data_sex <- res_sex$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+orchard_sex <- orchaRd::orchard_plot(inbreeding_sex, mod="Sex_.M.F.Grouped.", group ="Study_ID", xlab = expression(Fisher*"'s"~italic(z)))
+orchard_sex_annotated <- orchard_sex +
+  geom_text(data = plot_data_sex, 
+            aes(
+              x = name,          # Groups go on X (which becomes Vertical after flip)
+              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            size = 3.5)+
+  coord_flip(clip = "off")
+print(orchard_sex_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_sex_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Sex_.M.F.Grouped., # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_sex_diff)
+
+##########################
+#### Lifestage effect ####
+##########################
+
+inbreeding_lifestage <- rma.mv(yi, vi, random = list( ~ 1 | Study_ID,  ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Lifestage -1,  R = list(Latin = phylo_matrix), data=all_data_OR, group ="Study_ID")
+summary(inbreeding_lifestage)
+res_lifestage <- orchaRd::mod_results(inbreeding_lifestage, mod = "Lifestage", group ="Study_ID")
+res_lifestage
+
+plot_data_lifestage <- res_lifestage$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+orchard_lifestage <- orchaRd::orchard_plot(inbreeding_lifestage, mod="Lifestage", xlab = expression(Fisher*"'s"~italic(z)), group ="Study_ID")
+orchard_lifestage_annotated <- orchard_lifestage +
+  geom_text(data = plot_data_lifestage, 
+            aes(
+              x = name,          # Groups go on X (which becomes Vertical after flip)
+              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            size = 3.5)+
+  coord_flip(clip = "off")
+print(orchard_lifestage_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_lifestage_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Lifestage, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR,
+                                    control = list(optimizer = "optim", optmethod = "BFGS"))
+
+# 2. Check the summary directly
+summary(inbreeding_lifestage_diff)
+
+######################################
+#### Survival/reproduction effect ####
+######################################
+
+inbreeding_fitness_effect <- rma.mv(yi, vi, random = list( ~ 1 | Study_ID,  ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Fitness_metric -1,  R = list(Latin = phylo_matrix), data=all_data_OR, group ="Study_ID")
+summary(inbreeding_fitness_effect)
+res_fitness_effect <- orchaRd::mod_results(inbreeding_fitness_effect, mod = "Fitness_metric", group ="Study_ID")
+res_fitness_effect
+
+plot_data_fitness_effect <- res_fitness_effect$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+orchard_fitness_effect <- orchaRd::orchard_plot(inbreeding_fitness_effect, mod="Fitness_metric", xlab = expression(Fisher*"'s"~italic(z)), group ="Study_ID")
+orchard_fitness_effect
+
+orchard_fitness_effect_annotated <- orchard_fitness_effect +
+  geom_text(data = plot_data_fitness_effect, 
+            aes(
+              x = name,          # Groups go on X (which becomes Vertical after flip)
+              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            size = 3.5) +
+  coord_flip(clip = "off")
+print(orchard_fitness_effect_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_fitness_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Fitness_metric, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_fitness_diff)
+
+####################################
+#### Conservation status effect ####
+####################################
+
+all_data_OR <- all_data_OR %>%
+  mutate(
+    Conservation_status = case_when(
+      Species_common_name == "Helmeted honeyeater" ~ "CR",
+      Conservation_status == "-" ~ NA_character_,
+      TRUE ~ Conservation_status 
+    ),
+    # Recode abbreviations to full names
+    Conservation_status = recode(Conservation_status,
+      "LC" = "Least concern",
+      "VU" = "Vulnerable",
+      "EN" = "Endangered",
+      "CR" = "Critically endangered",
+      "DD" = "Data deficient"
+    ),
+    # Relevel: the LAST level in this list will be at the TOP of the plot
+    # Order: DD (bottom), CR, EN, VU, LC (top)
+    Conservation_status = factor(Conservation_status, 
+                                 levels = c("Data deficient", 
+                                            "Critically endangered", 
+                                            "Endangered", 
+                                            "Vulnerable", 
+                                            "Least concern"))
+  )
+
+# 2. Re-run the model with the new factor levels
+inbreeding_iucn <- rma.mv(yi, vi, 
+                          random = list( ~ 1 | Study_ID,  ~ 1 | Population_ID, ~ 1 | Latin), 
+                          mods = ~ Conservation_status - 1,  
+                          R = list(Latin = phylo_matrix), 
+                          data = all_data_OR)
+
+# 3. Get results and format labels
+res_iucn <- orchaRd::mod_results(inbreeding_iucn, mod = "Conservation_status", group = "Study_ID")
+
+plot_data_iucn <- res_iucn$mod_table %>%
+  mutate(label_text = sprintf("%.3f~~'['*%.3f*','~%.3f*']'", estimate, lowerCL, upperCL))
+
+# 4. Create the plot
+orchard_iucn <- orchaRd::orchard_plot(inbreeding_iucn, 
+                                      mod = "Conservation_status", 
+                                      xlab = expression(Fisher*"'s"~italic(z)), 
+                                      group = "Study_ID")
+
+# 5. Add annotations
+orchard_iucn_annotated <- orchard_iucn +
+  geom_text(data = plot_data_iucn, 
+            aes(x = name, y = estimate, label = label_text),
+            parse = TRUE,
+            vjust = -1.8, # Pushed slightly higher to avoid overlapping points
+            size = 3.2) +
+  # Ensure long names like "Critically Endangered" wrap if they take up too much space
+  scale_x_discrete(labels = function(x) stringr::str_wrap(x, width = 15)) +
+  coord_flip(clip = "off")
+
+print(orchard_iucn_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_iucn_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Conservation_status, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_iucn_diff)
+
+################################
+#### Historical size ####
+################################
+
+historical_size <- rma.mv(yi, vi, random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Historical_geographical_isolation -1,  R = list(Latin = phylo_matrix), data=all_data_OR)
+summary(historical_size)
+res_size <- orchaRd::mod_results(historical_size, mod = "Historical_geographical_isolation", group ="Study_ID")
+res_size
+
+plot_data_size <- res_size$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+orchard_size <- orchaRd::orchard_plot(historical_size, mod="Historical_geographical_isolation", xlab = "Effect size (Fisher's Z)", group ="Study_ID")
+orchard_size
+
+orchard_size_annotated <- orchard_size +
+  geom_text(data = plot_data_size, 
+            aes(
+              x = name,          # Groups go on X (which becomes Vertical after flip)
+              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            size = 3.5)
+print(orchard_size_annotated)
+
+plot_data_size$name_wrapped <- str_wrap(plot_data_size$name, width = 10)
+
+# 2. Update the plot
+orchard_size_annotated <- orchard_size +
+  # Use scale_x_discrete to ensure the axis labels are wrapped
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 10)) +
+  
+  # Update geom_text to use the wrapped names
+  geom_text(data = plot_data_size, 
+            aes(
+              x = name,          # If orchard_plot uses the original name for the factor level
+              y = estimate,      
+              label = label_text 
+            ),
+            vjust = -1.5,        
+            size = 3.5) +
+  
+  # Optional: If you find the text still overlaps vertically, 
+  # you can expand the y-axis limits slightly
+  coord_flip(clip = "off") 
+
+print(orchard_size_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_size_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Historical_geographical_isolation, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_size_diff)
+
+
+################################
+#### Inbreeding coefficient ####
+################################
+
+inbreeding_coefficient <- rma.mv(yi, vi, random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Inbreeding_type -1,  R = list(Latin = phylo_matrix), data=all_data_OR)
+summary(inbreeding_coefficient)
+res_coefficient <- orchaRd::mod_results(inbreeding_coefficient, mod = "Inbreeding_type", group ="Study_ID")
+res_coefficient
+
+plot_data_coefficient <- res_coefficient$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+orchard_coefficient <- orchaRd::orchard_plot(inbreeding_coefficient, mod="Inbreeding_type", xlab = "Effect size (Fisher's Z)", group ="Study_ID")
+orchard_coefficient
+
+orchard_coefficient_annotated <- orchard_coefficient +
+  geom_text(data = plot_data_coefficient, 
+            aes(
+              x = name,          # Groups go on X (which becomes Vertical after flip)
+              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            size = 3.5)
+print(orchard_coefficient_annotated)
+
+plot_data_coefficient$name_wrapped <- str_wrap(plot_data_coefficient$name, width = 10)
+
+# 2. Update the plot
+orchard_coefficient_annotated <- orchard_coefficient +
+  # Use scale_x_discrete to ensure the axis labels are wrapped
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 10)) +
+  
+  # Update geom_text to use the wrapped names
+  geom_text(data = plot_data_coefficient, 
+            aes(
+              x = name,          # If orchard_plot uses the original name for the factor level
+              y = estimate,      
+              label = label_text 
+            ),
+            vjust = -1.5,        
+            size = 3.5) +
+  
+  # Optional: If you find the text still overlaps vertically, 
+  # you can expand the y-axis limits slightly
+  coord_flip(clip = "off") 
+
+print(orchard_coefficient_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_coefficient_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Inbreeding_type, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_coefficient_diff)
+
+######################################
+#### Species ####
+######################################
+
+inbreeding_species_effect <- rma.mv(yi, vi, random = list( ~ 1 | Study_ID,  ~ 1 | Population_ID, ~ 1 | Latin), mods = ~ Species_common_name -1,  R = list(Latin = phylo_matrix), data=all_data_OR, group ="Study_ID")
+summary(inbreeding_species_effect)
+res_species_effect <- orchaRd::mod_results(inbreeding_species_effect, mod = "Species_common_name", group ="Study_ID")
+res_species_effect
+
+plot_data_species_effect <- res_species_effect$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+
+library(dplyr)
+library(forcats)
+
+# 1. Sort the results table by estimate to find the new order
+# This ensures the species with the strongest inbreeding depression are at the top
+species_order <- plot_data_species_effect %>%
+  arrange(estimate) %>%
+  pull(name)
+
+# 2. Re-level the species in your main data frame
+all_data_OR$Species_common_name <- factor(all_data_OR$Species_common_name, 
+                                          levels = species_order)
+
+# 3. Re-run the model with the ordered factor
+inbreeding_species_effect <- rma.mv(yi, vi, 
+                                    random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                    mods = ~ Species_common_name - 1,  
+                                    R = list(Latin = phylo_matrix), 
+                                    data = all_data_OR)
+
+# 4. Re-calculate results for the ordered model
+res_species_effect <- orchaRd::mod_results(inbreeding_species_effect, mod = "Species_common_name", group = "Study_ID")
+
+plot_data_species_effect <- res_species_effect$mod_table %>%
+   mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+# 5. 
+get_palette <- colorRampPalette(RColorBrewer::brewer.pal(8, "Set1"))
+species_colors <- get_palette(21)
+
+orchard_species_effect <- orchaRd::orchard_plot(inbreeding_species_effect, 
+                                               mod = "Species_common_name", 
+                                               xlab = expression(Fisher*"'s"~italic(z)), 
+                                               group = "Study_ID",
+                                               k.pos = 0.6)+ 
+     scale_fill_manual(values = species_colors) + 
+     scale_colour_manual(values = species_colors)
+
+# 6. Add annotations, shrink text, and force horizontal labels
+orchard_species_effect_annotated <- orchard_species_effect +
+  geom_text(data = plot_data_species_effect, 
+            aes(x = name, y = estimate, label = label_text),
+            vjust = -1.6, 
+            size = 2.5) + 
+  coord_flip(clip = "off") +
+  theme(
+    # axis.text.y corresponds to species names after the flip
+    axis.text.y = element_text(size = 10,     # Shrunk slightly more to fit 21 species
+                               angle = 0,    # Forces horizontal orientation
+                               hjust = 1,    # Right-aligns text to the axis
+                               vjust = 0.5), # Centers text vertically relative to the tick
+    axis.title.y = element_blank(),          # Often cleaner to remove 'Species_common_name' label
+    legend.position = "none" 
+  )
+
+print(orchard_species_effect_annotated)
+
+# 1. Fit model WITH intercept (remove the '-1')
+inbreeding_species_diff <- rma.mv(yi, vi, 
+                                  random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                                  mods = ~ Species_common_name, # Default includes intercept
+                                  R = list(Latin = phylo_matrix), 
+                                  data = all_data_OR)
+
+# 2. Check the summary directly
+summary(inbreeding_species_diff)
+
+#######################
+##### All effects #####
+#######################
+
+# 1. The Intercept-Only Model
+overall_model <- rma.mv(yi, vi, 
+                        random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                        R = list(Latin = phylo_matrix), 
+                        data = all_data_OR)
+
+K <- overall_model$k
+df <- overall_model$p
+Q <- overall_model$QE
+
+I2_total <- max(0, (Q - (K - 1)) / Q) * 100
+print(paste("Total I2:", round(I2_total, 2), "%"))
+
+# 2. The Result
+summary(overall_model)
+
+# 3. The Plot
+
+# Get the tidy results table
+res_overall <- orchaRd::mod_results(overall_model, mod = "1", group = "Study_ID")
+
+# Format the text label (Estimate [Lower, Upper])
+plot_data_overall <- res_overall$mod_table %>%
+  mutate(label_text = sprintf("%.3f [%.3f, %.3f]", estimate, lowerCL, upperCL))
+
+# Create the base plot
+overall_plot <- orchaRd::orchard_plot(overall_model, 
+                                      mod = "1", 
+                                      group = "Study_ID", 
+                                      xlab = expression(Fisher*"'s"~italic(z)),
+                                      transfm = "none")+
+  coord_flip(clip = "off")
+
+# Add the annotation dynamically
+overall_plot_annotated <- overall_plot +
+  geom_text(data = plot_data_overall, 
+            aes(
+              x = name,          # Maps to the "Intrcpt" group (Vertical axis)
+              y = estimate,      # Maps to the center of the estimate (Horizontal axis)
+              label = label_text 
+            ),
+            vjust = -1.5,        # Moves text "up" (visually above the dot)
+            size = 4,            # Slightly larger font for the main result
+            )
+
+print(overall_plot_annotated)
+
+
+#### Publication bias ####
+funnel(overall_model)
+eggers_test <- rma.mv(yi, vi, 
+                      mods = ~ sqrt(vi), # Testing if SE predicts Effect Size
+                      random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
+                      R = list(Latin = phylo_matrix), 
+                      data = all_data_OR)
+
+summary(eggers_test)
+```
