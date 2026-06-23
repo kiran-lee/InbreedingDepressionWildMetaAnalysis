@@ -65,6 +65,69 @@ plot(my_tree)
 #from edit_all_data get vector
 my_vector <- setNames(object = all_data[,30], nm = all_data$Latin)
 my_vector
+library(pacman)
+library(devtools)
+library(tidyr)
+library(tidyverse)
+library(rotl)
+library(ape)
+library(metafor)
+library(orchaRd)
+
+## Load data
+all_data<-read_csv("all_data4.csv")
+colnames(all_data) <- make.names(colnames(all_data), unique = TRUE)
+glimpse(all_data)
+
+## Clean data
+all_data$Correlation_coefficient_r <- as.numeric(all_data$Correlation_coefficient_r)
+all_data$Variance_Vz <- as.numeric(all_data$Variance_Vz)
+all_data$Fishers_z <- as.numeric(all_data$Fishers_z)
+
+nrow(all_data)
+all_data <- all_data[!is.na(all_data$Correlation_coefficient_r),]
+all_data <- all_data[!is.na(all_data$Variance_Vz),]
+nrow(all_data)
+
+# As data frame
+all_data <- as.data.frame(all_data)
+
+## Set effect sizes
+all_data$vi <- all_data$Variance_Vz
+all_data$yi <- all_data$Fishers_z
+
+## Order data by effect size ID for plots
+all_data <- arrange(all_data, Fishers_z)
+
+# Study_ID refers to the Study ID number the effect size comes from
+all_data$Study_ID <- as.factor(all_data$Study_ID)
+# Effect_ID refers to the unique effect size ID number
+all_data$Effect_ID <- as.factor(all_data$Effect_ID)
+
+## Load data for phylogenetics
+
+all_data <- all_data %>% mutate(Latin = str_replace_all(Latin, " ", "_"))
+
+#edited data frame to have species latin name seperate
+names <- all_data$Latin
+ 
+levels(as.factor(names))
+#20 species total
+
+resolved_names <- tnrs_match_names(names)
+ott_ids <- resolved_names$ott_id
+# always check this to make sure the matches are what you think they should be
+
+#prebuilt tree with times generated from median ages
+my_dated_tree <- ape::read.tree("SummaryTreeMedian (2).tre")
+plot(my_dated_tree)
+my_tree <- tol_induced_subtree(ott_ids = resolved_names$ott_id)
+plot(my_tree)
+#might be nice to have as a figure tbh
+#datelife - to generate the prebuilt tree yourself
+#from edit_all_data get vector
+my_vector <- setNames(object = all_data[,30], nm = all_data$Latin)
+my_vector
 
 
 #Phylomatrix
@@ -90,6 +153,25 @@ orchard_outliers
 
 #Remove outlier
 all_data_OR <- subset(all_data, as.numeric(all_data$yi)>-1)
+
+#Create table of studies used
+# Create a summary table with one row per Study_ID
+study_summary_table <- all_data %>%
+  group_by(Study_ID) %>%
+  # slice(1) picks the first occurrence of each Study_ID
+  slice(1) %>% 
+  # Select only the specific columns you requested
+  select(
+    Author, Year, Title, Species_common_name, Latin, Taxon, 
+    Conservation_status, Historical_geographical_isolation, 
+    Inbreeding_coefficient_grouped, n_markers_used, Fitness_metric, 
+    Fitness_metric_specific, Lifestage, contains("Effect_size_type"), 
+    Raw_values, Where_in_text, r_direction, Correlation_coefficient_r, 
+    Fishers_z, Variance_Vz, contains("Sex")
+  )
+
+# Export
+write.csv(study_summary_table, "Study_Summary_27_Rows.csv", row.names = FALSE)
 
 ####################
 #### Sex effect ####
@@ -218,8 +300,6 @@ all_data_OR <- all_data_OR %>%
       "CR" = "Critically endangered",
       "DD" = "Data deficient"
     ),
-    # Relevel: the LAST level in this list will be at the TOP of the plot
-    # Order: DD (bottom), CR, EN, VU, LC (top)
     Conservation_status = factor(Conservation_status, 
                                  levels = c("Data deficient", 
                                             "Critically endangered", 
@@ -288,11 +368,11 @@ orchard_size
 orchard_size_annotated <- orchard_size +
   geom_text(data = plot_data_size, 
             aes(
-              x = name,          # Groups go on X (which becomes Vertical after flip)
-              y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
+              x = name,
+              y = estimate,
               label = label_text 
             ),
-            vjust = -1.5,        # Adjusts vertical position (moves text "up" visually)
+            vjust = -1.5,
             size = 3.5)
 print(orchard_size_annotated)
 
@@ -306,23 +386,20 @@ orchard_size_annotated <- orchard_size +
   # Update geom_text to use the wrapped names
   geom_text(data = plot_data_size, 
             aes(
-              x = name,          # If orchard_plot uses the original name for the factor level
+              x = name,
               y = estimate,      
               label = label_text 
             ),
             vjust = -1.5,        
             size = 3.5) +
-  
-  # Optional: If you find the text still overlaps vertically, 
-  # you can expand the y-axis limits slightly
   coord_flip(clip = "off") 
 
 print(orchard_size_annotated)
 
-# 1. Fit model WITH intercept (remove the '-1')
+# 1. Fit model with intercept
 inbreeding_size_diff <- rma.mv(yi, vi, 
                                   random = list(~ 1 | Study_ID, ~ 1 | Population_ID, ~ 1 | Latin), 
-                                  mods = ~ Historical_geographical_isolation, # Default includes intercept
+                                  mods = ~ Historical_geographical_isolation,
                                   R = list(Latin = phylo_matrix), 
                                   data = all_data_OR)
 
@@ -348,7 +425,7 @@ orchard_coefficient
 orchard_coefficient_annotated <- orchard_coefficient +
   geom_text(data = plot_data_coefficient, 
             aes(
-              x = name,          # Groups go on X (which becomes Vertical after flip)
+              x = name,
               y = estimate,      # Effect size goes on Y (which becomes Horizontal after flip)
               label = label_text 
             ),
@@ -372,9 +449,6 @@ orchard_coefficient_annotated <- orchard_coefficient +
             ),
             vjust = -1.5,        
             size = 3.5) +
-  
-  # Optional: If you find the text still overlaps vertically, 
-  # you can expand the y-axis limits slightly
   coord_flip(clip = "off") 
 
 print(orchard_coefficient_annotated)
@@ -453,7 +527,7 @@ orchard_species_effect_annotated <- orchard_species_effect +
                                angle = 0,    # Forces horizontal orientation
                                hjust = 1,    # Right-aligns text to the axis
                                vjust = 0.5), # Centers text vertically relative to the tick
-    axis.title.y = element_blank(),          # Often cleaner to remove 'Species_common_name' label
+    axis.title.y = element_blank(),          # Cleaner to remove 'Species_common_name' label
     legend.position = "none" 
   )
 
